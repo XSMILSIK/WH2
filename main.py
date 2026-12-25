@@ -47,14 +47,37 @@ ENT = {
     "m_pGameSceneNode": 0x328,
     "m_vecAbsOrigin": 0xDC,
 }
+SCENE = {
+    "m_modelState": 0x160,
+    "m_boneArrayOffset": 0x80,
+    "boneStride": 32,
+    "maxBones": 32,
+}
+
+# Bone index map for CS2
+BONE_HEAD = 6
+BONE_NECK = 5
+BONE_PELVIS = 0
+
+BONE_PAIRS = [
+    (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6),
+    (4, 7), (7, 8), (8, 9), (9, 10),
+    (4, 11), (11, 12), (12, 13), (13, 14),
+    (0, 15), (15, 16), (16, 17),
+    (0, 18), (18, 19), (19, 20),
+]
+
 SCREEN_WIDTH = 1920
 SCREEN_HEIGHT = 1080
 COLOR_ENEMY = "#00FF00"
 COLOR_TEAM = "#FF0000"
+LINE_WIDTH = 2
+
 
 class ViewMatrix:
     def __init__(self, data):
         self.m = data
+
     def world_to_screen(self, x, y, z):
         m = self.m
         w = m[12] * x + m[13] * y + m[14] * z + m[15]
@@ -66,6 +89,7 @@ class ViewMatrix:
         py = (1.0 - sy) * 0.5 * SCREEN_HEIGHT
         return px, py
 
+
 def read_matrix(pm, base):
     try:
         raw = pm.read_bytes(base + OFFSETS["dwViewMatrix"], 64)
@@ -76,6 +100,29 @@ def read_matrix(pm, base):
     except Exception as e:
         log("read_matrix error: " + str(e))
         return None
+
+
+def read_bones(pm, pawn):
+    try:
+        scene = pm.read_longlong(pawn + ENT["m_pGameSceneNode"])
+        if not scene:
+            return None
+        model_state = scene + SCENE["m_modelState"]
+        bone_arr = pm.read_longlong(model_state + SCENE["m_boneArrayOffset"])
+        if not bone_arr:
+            return None
+        bones = []
+        stride = SCENE["boneStride"]
+        for i in range(SCENE["maxBones"]):
+            raw = pm.read_bytes(bone_arr + i * stride, 12)
+            bx = ctypes.c_float.from_buffer_copy(raw[0:4]).value
+            by = ctypes.c_float.from_buffer_copy(raw[4:8]).value
+            bz = ctypes.c_float.from_buffer_copy(raw[8:12]).value
+            bones.append((bx, by, bz))
+        return bones
+    except Exception:
+        return None
+
 
 def read_entities(pm, base, local_pawn):
     result = []
@@ -99,17 +146,14 @@ def read_entities(pm, base, local_pawn):
             life = pm.read_uchar(pawn + ENT["m_lifeState"])
             if health <= 0 or health > 100 or life != 0:
                 continue
-            scene = pm.read_longlong(pawn + ENT["m_pGameSceneNode"])
-            if not scene:
+            bones = read_bones(pm, pawn)
+            if not bones:
                 continue
-            raw = pm.read_bytes(scene + ENT["m_vecAbsOrigin"], 12)
-            ox = ctypes.c_float.from_buffer_copy(raw[0:4]).value
-            oy = ctypes.c_float.from_buffer_copy(raw[4:8]).value
-            oz = ctypes.c_float.from_buffer_copy(raw[8:12]).value
-            result.append({"pos": (ox, oy, oz), "health": health, "team": team})
+            result.append({"bones": bones, "health": health, "team": team})
         except Exception:
             continue
     return result
+
 
 class Overlay:
     def __init__(self, root):
@@ -120,11 +164,30 @@ class Overlay:
         self.root.geometry(str(SCREEN_WIDTH) + "x" + str(SCREEN_HEIGHT) + "+0+0")
         self.canvas = tk.Canvas(root, bg="black", highlightthickness=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
-    def draw(self, boxes):
+
+    def draw(self, lines):
         self.canvas.delete("all")
-        for x, y, w, h, color in boxes:
-            self.canvas.create_rectangle(x, y, x + w, y + h, outline=color, width=2)
+        for x1, y1, x2, y2, color in lines:
+            self.canvas.create_line(x1, y1, x2, y2, fill=color, width=LINE_WIDTH)
         self.root.update_idletasks()
+
+
+def build_skeleton_lines(bones, vm, color):
+    screen_pts = []
+    for bx, by, bz in bones:
+        pt = vm.world_to_screen(bx, by, bz)
+        screen_pts.append(pt)
+    lines = []
+    for a, b in BONE_PAIRS:
+        if a >= len(screen_pts) or b >= len(screen_pts):
+            continue
+        pa = screen_pts[a]
+        pb = screen_pts[b]
+        if not pa or not pb:
+            continue
+        lines.append((pa[0], pa[1], pb[0], pb[1], color))
+    return lines
+
 
 def main():
     log("Attaching to " + PROCESS_NAME + " ...")
@@ -136,6 +199,7 @@ def main():
         log("Is CS2 running? Are you running as admin?")
         input("Press Enter to exit...")
         return
+
     try:
         module = pymem.process.module_from_name(pm.process_handle, PROCESS_NAME)
         base = module.lpBaseOfDll
@@ -153,7 +217,7 @@ def main():
     tick_count = [0]
 
     def tick():
-        boxes = []
+        lines = []
         try:
             local_pawn = pm.read_longlong(base + OFFSETS["dwLocalPlayerPawn"])
             if tick_count[0] % 120 == 0:
@@ -166,24 +230,17 @@ def main():
                     if tick_count[0] % 120 == 0:
                         log("entities found: " + str(len(ents)))
                     for ent in ents:
-                        ox, oy, oz = ent["pos"]
-                        head = vm.world_to_screen(ox, oy, oz + 72)
-                        feet = vm.world_to_screen(ox, oy, oz)
-                        if head and feet:
-                            x1, y1 = head
-                            x2, y2 = feet
-                            w = abs(x2 - x1) + 40
-                            h = abs(y2 - y1)
-                            color = COLOR_ENEMY if ent["team"] != local_team else COLOR_TEAM
-                            boxes.append((x1 - w / 2, y1, w, h, color))
+                        color = COLOR_ENEMY if ent["team"] != local_team else COLOR_TEAM
+                        lines.extend(build_skeleton_lines(ent["bones"], vm, color))
         except Exception as e:
             log("tick error: " + str(e))
-        overlay.draw(boxes)
+        overlay.draw(lines)
         tick_count[0] += 1
         root.after(16, tick)
 
     tick()
     root.mainloop()
+
 
 if __name__ == "__main__":
     try:
