@@ -43,15 +43,15 @@ OFFSETS = {
 }
 
 ENT = {
-    "m_iHealth": 0x344,
+    "m_iHealth": 0x34C,
     "m_iTeamNum": 0x3E3,
     "m_lifeState": 0x354,
     "m_pGameSceneNode": 0x330,
-    "m_vecAbsOrigin": 0xDC,
+    "m_vecAbsOrigin": 0xD0,
 }
 
 SCENE = {
-    "m_modelState": 0x140,
+    "m_modelState": 0x1C0,
     "m_boneArrayOffset": 0x80,
     "boneStride": 32,
     "maxBones": 32,
