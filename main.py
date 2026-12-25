@@ -37,7 +37,7 @@ except Exception as e:
 PROCESS_NAME = "cs2.exe"
 
 OFFSETS = {
-    "dwEntityList": 0x27145B0,
+    "dwEntityList": 0x2714590,
     "dwLocalPlayerPawn": 0x255EAB8,
     "dwViewMatrix": 0x25643D0,
 }
