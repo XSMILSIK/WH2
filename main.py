@@ -35,36 +35,38 @@ except Exception as e:
     sys.exit(1)
 
 PROCESS_NAME = "cs2.exe"
+
 OFFSETS = {
-    "dwEntityList": 0x1A26C00,
-    "dwLocalPlayerPawn": 0x173A6E8,
-    "dwViewMatrix": 0x1A0F1D0,
+    "dwEntityList": 0x27145B0,
+    "dwLocalPlayerPawn": 0x255EAB8,
+    "dwViewMatrix": 0x25643D0,
 }
+
 ENT = {
     "m_iHealth": 0x344,
     "m_iTeamNum": 0x3E3,
-    "m_lifeState": 0x338,
-    "m_pGameSceneNode": 0x328,
+    "m_lifeState": 0x354,
+    "m_pGameSceneNode": 0x330,
     "m_vecAbsOrigin": 0xDC,
 }
+
 SCENE = {
-    "m_modelState": 0x160,
+    "m_modelState": 0x140,
     "m_boneArrayOffset": 0x80,
     "boneStride": 32,
     "maxBones": 32,
 }
 
-# Bone index map for CS2
-BONE_HEAD = 6
-BONE_NECK = 5
-BONE_PELVIS = 0
+BONE_HEAD = 7
+BONE_NECK = 6
+BONE_PELVIS = 1
 
 BONE_PAIRS = [
-    (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6),
-    (4, 7), (7, 8), (8, 9), (9, 10),
-    (4, 11), (11, 12), (12, 13), (13, 14),
-    (0, 15), (15, 16), (16, 17),
-    (0, 18), (18, 19), (19, 20),
+    (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7),
+    (4, 8), (8, 9), (9, 10), (10, 11),
+    (4, 12), (12, 13), (13, 14), (14, 15),
+    (0, 17), (17, 18), (18, 19),
+    (0, 20), (20, 21), (21, 22),
 ]
 
 SCREEN_WIDTH = 1920
