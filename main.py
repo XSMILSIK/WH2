@@ -1,7 +1,10 @@
 import ctypes
 import sys
 import os
+import json
+import time
 import traceback
+import urllib.request
 
 LOG_PATH = os.path.join(os.path.dirname(sys.executable), "esp_log.txt")
 
@@ -26,28 +29,33 @@ except Exception as e:
     sys.exit(1)
 
 try:
-    import tkinter as tk
-    log("tkinter imported OK")
+    import pygame
+    log("pygame imported OK")
 except Exception as e:
-    log("tkinter import FAILED: " + str(e))
+    log("pygame import FAILED: " + str(e))
     log(traceback.format_exc())
     input("Press Enter to exit...")
     sys.exit(1)
 
 PROCESS_NAME = "cs2.exe"
+OFFSETS_URL = "https://raw.githubusercontent.com/a2x/cs2-dumper/main/output/offsets.json"
+SCHEMAS_URL = "https://raw.githubusercontent.com/a2x/cs2-dumper/main/output/client_dll.json"
 
-OFFSETS = {
+# Fallback offsets for build 27425232
+FALLBACK_OFFSETS = {
     "dwEntityList": 0x2714590,
     "dwLocalPlayerPawn": 0x255EAB8,
     "dwViewMatrix": 0x25643D0,
 }
 
+# Entity field offsets (from dumper schemas)
 ENT = {
     "m_iHealth": 0x34C,
     "m_iTeamNum": 0x3E3,
     "m_lifeState": 0x354,
     "m_pGameSceneNode": 0x330,
     "m_vecAbsOrigin": 0xD0,
+    "m_iIDEntIndex": 0x14F0,
 }
 
 SCENE = {
@@ -56,10 +64,6 @@ SCENE = {
     "boneStride": 32,
     "maxBones": 32,
 }
-
-BONE_HEAD = 7
-BONE_NECK = 6
-BONE_PELVIS = 1
 
 BONE_PAIRS = [
     (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7),
@@ -71,9 +75,43 @@ BONE_PAIRS = [
 
 SCREEN_WIDTH = 1920
 SCREEN_HEIGHT = 1080
-COLOR_ENEMY = "#00FF00"
-COLOR_TEAM = "#FF0000"
+COLOR_ENEMY = (0, 255, 0)
+COLOR_TEAM = (255, 0, 0)
 LINE_WIDTH = 2
+
+
+def fetch_json(url):
+    try:
+        with urllib.request.urlopen(url, timeout=15) as r:
+            return json.loads(r.read().decode())
+    except Exception as e:
+        log("fetch failed " + url + ": " + str(e))
+        return None
+
+
+def resolve_offsets():
+    offsets = dict(FALLBACK_OFFSETS)
+    data = fetch_json(OFFSETS_URL)
+    if data and "client.dll" in data:
+        c = data["client.dll"]
+        for k in ("dwEntityList", "dwLocalPlayerPawn", "dwViewMatrix"):
+            if k in c:
+                offsets[k] = c[k]
+        log("offsets updated from dumper: " + str(offsets))
+    else:
+        log("using fallback offsets: " + str(offsets))
+
+    schemas = fetch_json(SCHEMAS_URL)
+    if schemas:
+        try:
+            ent = schemas["client.dll"]["classes"]["C_BaseEntity"]["fields"]
+            for k in ("m_iHealth", "m_iTeamNum", "m_lifeState", "m_pGameSceneNode", "m_vecAbsOrigin"):
+                if k in ent:
+                    ENT[k] = ent[k]
+            log("entity fields updated: " + str(ENT))
+        except Exception as e:
+            log("schema parse failed: " + str(e))
+    return offsets
 
 
 class ViewMatrix:
@@ -92,9 +130,9 @@ class ViewMatrix:
         return px, py
 
 
-def read_matrix(pm, base):
+def read_matrix(pm, base, offsets):
     try:
-        raw = pm.read_bytes(base + OFFSETS["dwViewMatrix"], 64)
+        raw = pm.read_bytes(base + offsets["dwViewMatrix"], 64)
         vals = []
         for i in range(0, 64, 4):
             vals.append(ctypes.c_float.from_buffer_copy(raw[i:i + 4]).value)
@@ -126,10 +164,10 @@ def read_bones(pm, pawn):
         return None
 
 
-def read_entities(pm, base, local_pawn):
+def read_entities(pm, base, local_pawn, offsets):
     result = []
     try:
-        list_ptr = pm.read_longlong(base + OFFSETS["dwEntityList"])
+        list_ptr = pm.read_longlong(base + offsets["dwEntityList"])
     except Exception as e:
         log("entitylist error: " + str(e))
         return result
@@ -151,27 +189,14 @@ def read_entities(pm, base, local_pawn):
             bones = read_bones(pm, pawn)
             if not bones:
                 continue
-            result.append({"bones": bones, "health": health, "team": team})
+            try:
+                id_idx = pm.read_int(pawn + ENT["m_iIDEntIndex"])
+            except Exception:
+                id_idx = -1
+            result.append({"bones": bones, "health": health, "team": team, "id_idx": id_idx})
         except Exception:
             continue
     return result
-
-
-class Overlay:
-    def __init__(self, root):
-        self.root = root
-        self.root.attributes("-topmost", True)
-        self.root.attributes("-transparentcolor", "black")
-        self.root.overrideredirect(True)
-        self.root.geometry(str(SCREEN_WIDTH) + "x" + str(SCREEN_HEIGHT) + "+0+0")
-        self.canvas = tk.Canvas(root, bg="black", highlightthickness=0)
-        self.canvas.pack(fill=tk.BOTH, expand=True)
-
-    def draw(self, lines):
-        self.canvas.delete("all")
-        for x1, y1, x2, y2, color in lines:
-            self.canvas.create_line(x1, y1, x2, y2, fill=color, width=LINE_WIDTH)
-        self.root.update_idletasks()
 
 
 def build_skeleton_lines(bones, vm, color):
@@ -192,6 +217,7 @@ def build_skeleton_lines(bones, vm, color):
 
 
 def main():
+    offsets = resolve_offsets()
     log("Attaching to " + PROCESS_NAME + " ...")
     try:
         pm = pymem.Pymem(PROCESS_NAME)
@@ -211,24 +237,37 @@ def main():
         input("Press Enter to exit...")
         return
 
-    log("Creating overlay window...")
-    root = tk.Tk()
-    overlay = Overlay(root)
+    pygame.init()
+    screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.NOFRAME | pygame.FULLSCREEN)
+    screen.fill((0, 0, 0))
+    pygame.display.flip()
+    hwnd = pygame.display.get_wm_info()["window"]
+    # Make click-through and transparent
+    import win32gui
+    import win32con
+    win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE,
+                           win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) | win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT)
+    win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, win32con.SWP_SHOWWINDOW)
     log("Overlay ready. Entering loop.")
 
     tick_count = [0]
 
     def tick():
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit(0)
+        screen.fill((0, 0, 0))
         lines = []
         try:
-            local_pawn = pm.read_longlong(base + OFFSETS["dwLocalPlayerPawn"])
+            local_pawn = pm.read_longlong(base + offsets["dwLocalPlayerPawn"])
             if tick_count[0] % 120 == 0:
                 log("local_pawn=0x" + format(local_pawn, "X"))
             if local_pawn:
                 local_team = pm.read_int(local_pawn + ENT["m_iTeamNum"])
-                vm = read_matrix(pm, base)
+                vm = read_matrix(pm, base, offsets)
                 if vm:
-                    ents = read_entities(pm, base, local_pawn)
+                    ents = read_entities(pm, base, local_pawn, offsets)
                     if tick_count[0] % 120 == 0:
                         log("entities found: " + str(len(ents)))
                     for ent in ents:
@@ -236,12 +275,14 @@ def main():
                         lines.extend(build_skeleton_lines(ent["bones"], vm, color))
         except Exception as e:
             log("tick error: " + str(e))
-        overlay.draw(lines)
+        for x1, y1, x2, y2, color in lines:
+            pygame.draw.line(screen, color, (int(x1), int(y1)), (int(x2), int(y2)), LINE_WIDTH)
+        pygame.display.flip()
         tick_count[0] += 1
-        root.after(16, tick)
+        pygame.time.delay(16)
 
-    tick()
-    root.mainloop()
+    while True:
+        tick()
 
 
 if __name__ == "__main__":
